@@ -1,0 +1,11 @@
+inject_id,verdict,timestamp_triaged,notes
+INJ-001,FP,2026-05-15T09:08:30+07:00,"Encoded PS nhưng decode ra Get-Service - admin script. Parent explorer.exe."
+INJ-002,TP,2026-05-15T09:14:45+07:00,"PowerShell với FromBase64String + IEX. Có outbound network. Encoded malicious."
+INJ-003,FP,2026-05-15T09:20:10+07:00,"schtasks chạy robocopy.exe (Microsoft signed). Backup task hợp lệ."
+INJ-004,TP,2026-05-15T09:30:25+07:00,"schtasks tạo task chạy binary trong temp folder - bất thường."
+INJ-005,TP,2026-05-15T09:38:00+07:00,"Run key persistence - escalate"
+INJ-006,TP,2026-05-15T09:42:30+07:00,"Run key pointing tới temp folder, unsigned binary. TP."
+INJ-007,FP,2026-05-15T09:46:15+07:00,"MsMpEng.exe - Defender scan. Benign."
+INJ-008,TP,2026-05-15T09:51:45+07:00,"LSASS dump via comsvcs.dll - credential access CRITICAL."
+INJ-009,FP,2026-05-15T09:54:20+07:00,"apt update Ubuntu official."
+INJ-010,SUSPICIOUS,2026-05-15T09:59:30+07:00,"HTTP outbound từ PS - chưa rõ destination, cần Tier 2 review."

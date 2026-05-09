@@ -1,0 +1,15 @@
+[Unit]
+Description=Persistent Caldera sandcat agent (lab simulation)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/sandcat/sandcat -server http://{{ caldera_server_ip }}:8888 -group red
+Restart=always
+RestartSec=10
+User=root
+WorkingDirectory=/opt/sandcat
+
+[Install]
+WantedBy=multi-user.target

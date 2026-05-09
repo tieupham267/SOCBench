@@ -1,0 +1,83 @@
+---
+# Master playbook — chạy theo thứ tự đúng dependencies
+# Wazuh manager phải up trước → endpoints enroll vào → attacker setup cuối
+
+- name: Wazuh All-in-One Manager
+  hosts: wazuh
+  become: true
+  gather_facts: true
+  roles:
+    - wazuh-manager
+
+# Đọc version manager → set fact dùng chung cho mọi endpoint.
+# Lý do: Wazuh chặn agent có version > manager. Pin agent đúng version
+# manager để không bị mismatch khi apt repo nâng lên minor mới.
+- name: Capture Wazuh manager version
+  hosts: wazuh
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read manager version từ wazuh-control
+      command: /var/ossec/bin/wazuh-control info -v
+      register: wz_mgr_info
+      changed_when: false
+
+    - name: Parse version (vX.Y.Z → X.Y.Z)
+      set_fact:
+        wazuh_version: "{{ wz_mgr_info.stdout | regex_search('v([0-9]+\\.[0-9]+\\.[0-9]+)', '\\1') | first }}"
+
+    - name: Show captured version
+      debug:
+        msg: "Wazuh manager version = {{ wazuh_version }} → endpoints sẽ pin về version này"
+
+- name: Linux Endpoints
+  hosts: linux_endpoints
+  become: true
+  gather_facts: true
+  vars:
+    wazuh_version: "{{ hostvars[groups['wazuh'][0]].wazuh_version }}"
+  roles:
+    - linux-endpoint
+
+- name: Windows Endpoints
+  hosts: windows_endpoints
+  gather_facts: true
+  vars:
+    wazuh_version: "{{ hostvars[groups['wazuh'][0]].wazuh_version }}"
+  roles:
+    - windows-endpoint
+
+- name: Kali Attacker (Caldera)
+  hosts: attackers
+  become: true
+  gather_facts: true
+  roles:
+    - kali-attacker
+
+# Persistent sandcat agents — phải chạy SAU kali-attacker (Caldera đã up)
+# Skip toàn bộ persistence: ansible-playbook site.yml --skip-tags persistent
+- name: Persistent Caldera agent on Linux endpoints
+  hosts: linux_endpoints
+  become: true
+  gather_facts: true
+  roles:
+    - persistent-agent
+
+- name: Persistent Caldera agent on Windows endpoints
+  hosts: windows_endpoints
+  gather_facts: true
+  roles:
+    - persistent-agent
+
+- name: Post-deploy verification
+  hosts: wazuh
+  become: true
+  tasks:
+    - name: List enrolled agents
+      command: /var/ossec/bin/agent_control -l
+      register: agents_list
+      changed_when: false
+
+    - name: Show agents
+      debug:
+        var: agents_list.stdout_lines

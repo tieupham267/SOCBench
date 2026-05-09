@@ -1,0 +1,33 @@
+#cloud-config
+# Ubuntu 22.04 autoinstall — Packer HTTP server serve file này
+# Tạo user 'ubuntu' / pw 'ubuntu' cho Packer SSH; thay bằng SSH key sau
+
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  network:
+    network:
+      version: 2
+      ethernets:
+        ens3:
+          dhcp4: true
+  identity:
+    hostname: socbench-ubuntu
+    username: ubuntu
+    # Password hash của 'ubuntu' (mkpasswd -m sha-512 ubuntu)
+    password: "$6$exDY1mhS4KUYCE/2$zmn9ToZwTKLhCw.b4/b.ZRTIcLP9iWnsrVxqBR0Hb1qkY3rzM0xMGhZWtZdKlfRQHF5SU2QDMgOsYRVKQ4DHF/"
+  ssh:
+    install-server: true
+    allow-pw: true
+    authorized-keys: []
+  packages:
+    - openssh-server
+    - python3
+    - cloud-init
+    - sudo
+    - curl
+  late-commands:
+    - 'echo "ubuntu ALL=(ALL) NOPASSWD:ALL" > /target/etc/sudoers.d/ubuntu'
+    - chmod 0440 /target/etc/sudoers.d/ubuntu

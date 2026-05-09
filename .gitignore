@@ -1,0 +1,53 @@
+# Vagrant
+.vagrant/
+*.box
+ubuntu-*-console.log
+
+# Ansible
+*.retry
+ansible/inventory.yml.bak
+ansible/*.local.yml
+
+# Lab session artifacts (may contain sensitive scenarios)
+ground-truth/*.json
+reports/*.json
+reports/*.html
+analyst-answers/*.csv
+!analyst-answers/.gitkeep
+!ground-truth/.gitkeep
+!reports/.gitkeep
+
+# Wazuh credentials (NEVER commit)
+wazuh-install-files.tar
+wazuh-passwords.txt
+wazuh-credentials.txt
+
+# Caldera artifacts
+caldera/*.log
+caldera-api-key.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Local config
+.env
+.env.local
+config.local.json

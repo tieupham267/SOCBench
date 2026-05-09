@@ -1,0 +1,57 @@
+---
+# Linux: tải sandcat binary từ Caldera, set persistence qua systemd.
+
+- name: Tạo thư mục sandcat
+  file:
+    path: /opt/sandcat
+    state: directory
+    mode: '0755'
+  tags: [persistent]
+
+- name: Curl sandcat.go từ Caldera /file/download (Linux build)
+  command: >
+    curl -sk --fail --max-time 120 -X POST
+    -H "file:sandcat.go"
+    -H "platform:linux"
+    -H "server:http://{{ caldera_server_ip }}:8888"
+    -o /opt/sandcat/sandcat
+    http://{{ caldera_server_ip }}:8888/file/download
+  args:
+    creates: /opt/sandcat/sandcat
+  register: sandcat_curl
+  retries: 3
+  delay: 30
+  until: sandcat_curl.rc == 0
+  tags: [persistent]
+
+- name: Verify sandcat là ELF valid (size + magic)
+  shell: |
+    set -e
+    sz=$(stat -c%s /opt/sandcat/sandcat)
+    if [ "$sz" -lt 1000000 ]; then echo "BAD_SIZE:$sz"; exit 1; fi
+    head -c4 /opt/sandcat/sandcat | od -An -c | grep -q "177   E   L   F" || { echo "NOT_ELF"; exit 1; }
+    echo "OK size=$sz"
+  changed_when: false
+  tags: [persistent]
+
+- name: Set executable bit
+  file:
+    path: /opt/sandcat/sandcat
+    mode: '0755'
+  tags: [persistent]
+
+- name: Deploy sandcat systemd unit
+  template:
+    src: sandcat.service.j2
+    dest: /etc/systemd/system/sandcat.service
+    mode: '0644'
+  register: sandcat_unit
+  tags: [persistent]
+
+- name: Enable + start sandcat service (autostart on boot)
+  systemd:
+    name: sandcat
+    state: "{{ 'restarted' if sandcat_unit.changed else 'started' }}"
+    enabled: yes
+    daemon_reload: yes
+  tags: [persistent]

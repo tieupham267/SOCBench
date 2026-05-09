@@ -1,0 +1,97 @@
+---
+# Kali attacker role - Caldera C2 server
+
+- name: Install dependencies
+  apt:
+    name: [python3, python3-pip, python3-venv, git, golang, nmap, curl, nodejs, npm]
+    state: present
+    update_cache: yes
+
+- name: Check Caldera đã clone chưa
+  stat:
+    path: /opt/caldera/server.py
+  register: caldera_check
+
+- name: Clone MITRE Caldera
+  git:
+    repo: https://github.com/mitre/caldera.git
+    dest: /opt/caldera
+    recursive: yes
+    version: master
+  when: not caldera_check.stat.exists
+
+- name: Install Caldera Python deps trong venv
+  pip:
+    requirements: /opt/caldera/requirements.txt
+    virtualenv: /opt/caldera/venv
+    virtualenv_command: python3 -m venv
+
+- name: Check Magma frontend đã build chưa
+  stat:
+    path: /opt/caldera/plugins/magma/dist
+  register: magma_dist
+
+- name: npm install (Magma frontend)
+  command: npm install
+  args:
+    chdir: /opt/caldera/plugins/magma
+  when: not magma_dist.stat.exists
+
+- name: npm run build (Magma frontend)
+  command: npm run build
+  args:
+    chdir: /opt/caldera/plugins/magma
+  when: not magma_dist.stat.exists
+
+- name: Deploy Caldera systemd unit
+  copy:
+    dest: /etc/systemd/system/caldera.service
+    content: |
+      [Unit]
+      Description=MITRE Caldera C2 Server
+      After=network.target
+
+      [Service]
+      Type=simple
+      WorkingDirectory=/opt/caldera
+      ExecStart=/opt/caldera/venv/bin/python3 server.py --insecure
+      Restart=on-failure
+      User=root
+
+      [Install]
+      WantedBy=multi-user.target
+    mode: '0644'
+  register: caldera_unit
+
+- name: Reset failed state nếu có
+  command: systemctl reset-failed caldera.service
+  changed_when: false
+  failed_when: false
+
+- name: Enable + (re)start Caldera
+  systemd:
+    name: caldera
+    state: "{{ 'restarted' if caldera_unit.changed else 'started' }}"
+    enabled: yes
+    daemon_reload: yes
+
+- name: Wait for Caldera UI ready
+  uri:
+    url: http://127.0.0.1:8888
+    status_code: [200, 302, 401]
+  register: caldera_up
+  retries: 60
+  delay: 5
+  until: caldera_up.status in [200, 302, 401]
+
+- name: Save Caldera API key
+  shell: grep "api_key_red" /opt/caldera/conf/default.yml | awk '{print $2}'
+  register: caldera_api_key
+  changed_when: false
+
+- name: Display Caldera credentials
+  debug:
+    msg:
+      - "Caldera UI:     http://192.168.56.30:8888"
+      - "Default user:   red / admin"
+      - "API key (red):  {{ caldera_api_key.stdout }}"

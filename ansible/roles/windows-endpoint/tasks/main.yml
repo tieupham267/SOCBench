@@ -1,0 +1,222 @@
+---
+# Windows endpoint role
+# Cài: Sysmon (sysmon-modular config) + Wazuh agent + Atomic Red Team + noise scripts
+
+# ─── Power management (LAB ONLY) ─────────────────────────────
+# VM lab phải luôn online cho Ansible/Wazuh; tắt mọi cơ chế ngủ.
+- name: Disable sleep/hibernate timeouts (lab VM phải always-on)
+  win_command: "powercfg /change {{ item }} 0"
+  loop:
+    - standby-timeout-ac
+    - standby-timeout-dc
+    - hibernate-timeout-ac
+    - hibernate-timeout-dc
+    - monitor-timeout-ac
+    - monitor-timeout-dc
+  changed_when: false
+  tags: [power]
+
+- name: Disable hibernation entirely
+  win_command: powercfg -h off
+  changed_when: false
+  failed_when: false
+  tags: [power]
+
+- name: Tạo thư mục lab
+  win_file:
+    path: "C:\\Lab"
+    state: directory
+
+- name: Tạo thư mục Tools
+  win_file:
+    path: "C:\\Tools\\Sysmon"
+    state: directory
+
+# ─── Sysmon ──────────────────────────────────────────────────
+- name: Tải Sysmon
+  win_get_url:
+    url: https://download.sysinternals.com/files/Sysmon.zip
+    dest: "C:\\Tools\\Sysmon.zip"
+    force: no
+
+- name: Extract Sysmon
+  win_unzip:
+    src: "C:\\Tools\\Sysmon.zip"
+    dest: "C:\\Tools\\Sysmon"
+    creates: "C:\\Tools\\Sysmon\\Sysmon64.exe"
+
+- name: Tải sysmon-modular config
+  win_get_url:
+    url: https://raw.githubusercontent.com/olafhartong/sysmon-modular/master/sysmonconfig.xml
+    dest: "C:\\Tools\\Sysmon\\sysmonconfig.xml"
+    force: no
+
+- name: Check Sysmon đã cài chưa
+  win_service:
+    name: Sysmon64
+  register: sysmon_svc
+  failed_when: false
+
+- name: Install Sysmon
+  win_command: 'C:\Tools\Sysmon\Sysmon64.exe -accepteula -i C:\Tools\Sysmon\sysmonconfig.xml'
+  when: sysmon_svc.exists is not defined or not sysmon_svc.exists
+
+# ─── PowerShell logging ──────────────────────────────────────
+- name: Bật PowerShell Script Block Logging
+  win_regedit:
+    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging
+    name: "{{ item }}"
+    data: 1
+    type: dword
+  loop:
+    - EnableScriptBlockLogging
+    - EnableScriptBlockInvocationLogging
+
+- name: Bật Module Logging
+  win_regedit:
+    path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging
+    name: EnableModuleLogging
+    data: 1
+    type: dword
+
+# ─── Process command-line auditing ───────────────────────────
+- name: Audit Process Creation - include cmdline
+  win_regedit:
+    path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit
+    name: ProcessCreationIncludeCmdLine_Enabled
+    data: 1
+    type: dword
+
+- name: Bật Audit Process Creation policy
+  win_command: auditpol /set /subcategory:"Process Creation" /success:enable /failure:enable
+
+# ─── Defender (lab only) ─────────────────────────────────────
+- name: Disable Defender real-time monitoring (LAB ONLY)
+  win_shell: Set-MpPreference -DisableRealtimeMonitoring $true
+  tags: [defender]
+  failed_when: false
+
+- name: Add Defender exclusion cho Atomic
+  win_shell: |
+    Add-MpPreference -ExclusionPath "C:\AtomicRedTeam"
+    Add-MpPreference -ExclusionPath "C:\Lab"
+    Add-MpPreference -ExclusionPath "C:\Users\Public"
+  tags: [defender]
+  failed_when: false
+
+# ─── WinRM token elevation (LAB ONLY) ────────────────────────
+# Local admin (vagrant) qua WinRM basic auth nhận filtered token mặc định,
+# khiến Atomic test có elevation_required:true fail với "Access is denied"
+# khi framework gọi Start-Process -Verb RunAs trong session non-interactive.
+# Set policy này cho phép full admin token qua network logon.
+- name: Allow full admin token cho local admin qua WinRM (LAB ONLY)
+  win_regedit:
+    path: HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
+    name: LocalAccountTokenFilterPolicy
+    data: 1
+    type: dword
+  tags: [winrm]
+
+# ─── Wazuh Agent — version pin theo manager ──────────────────
+- name: Assert wazuh_version đã được set
+  assert:
+    that: wazuh_version is defined and wazuh_version | length > 0
+    fail_msg: "wazuh_version chưa được capture từ manager. Chạy site.yml từ đầu."
+
+- name: Check Wazuh agent đã cài chưa
+  win_service:
+    name: WazuhSvc
+  register: wazuh_agent_svc
+  failed_when: false
+
+- name: Đọc version Wazuh agent đang cài (nếu có)
+  win_shell: |
+    $svc = Get-Service -Name WazuhSvc -ErrorAction SilentlyContinue
+    if ($svc) {
+      $exe = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WazuhSvc' -ErrorAction SilentlyContinue).ImagePath
+      if ($exe) {
+        $exePath = ($exe -replace '"','').Trim()
+        $v = (Get-Item $exePath -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+        Write-Output $v
+      }
+    }
+  register: wazuh_agent_current_ver
+  changed_when: false
+  failed_when: false
+
+- name: Tải Wazuh agent MSI (version match manager)
+  win_get_url:
+    url: "https://packages.wazuh.com/4.x/windows/wazuh-agent-{{ wazuh_version }}-1.msi"
+    dest: "C:\\Tools\\wazuh-agent-{{ wazuh_version }}.msi"
+  when: not wazuh_agent_svc.exists or (wazuh_agent_current_ver.stdout | trim) != wazuh_version
+
+- name: Uninstall Wazuh agent cũ (nếu version mismatch)
+  win_package:
+    path: "C:\\Tools\\wazuh-agent-{{ wazuh_version }}.msi"
+    state: absent
+  when:
+    - wazuh_agent_svc.exists
+    - (wazuh_agent_current_ver.stdout | trim) != wazuh_version
+  failed_when: false
+
+- name: Install Wazuh agent (pin version)
+  win_package:
+    path: "C:\\Tools\\wazuh-agent-{{ wazuh_version }}.msi"
+    arguments: 'WAZUH_MANAGER="{{ wazuh_manager_ip }}" WAZUH_AGENT_GROUP="windows-endpoints"'
+    state: present
+  when: not wazuh_agent_svc.exists or (wazuh_agent_current_ver.stdout | trim) != wazuh_version
+
+- name: Deploy ossec.conf với Sysmon channel
+  win_template:
+    src: ossec.conf.j2
+    dest: 'C:\Program Files (x86)\ossec-agent\ossec.conf'
+  notify: restart wazuh agent
+
+- name: Start Wazuh agent service
+  win_service:
+    name: WazuhSvc
+    start_mode: auto
+    state: started
+
+# ─── Atomic Red Team ─────────────────────────────────────────
+- name: Check ART đã cài chưa
+  win_stat:
+    path: 'C:\AtomicRedTeam\invoke-atomicredteam\Invoke-AtomicRedTeam.psd1'
+  register: art_check
+
+- name: Install Invoke-AtomicRedTeam framework
+  win_shell: |
+    [Net.ServicePointManager]::SecurityProtocol = "tls12"
+    IEX (IWR 'https://raw.githubusercontent.com/redcanaryco/invoke-atomicredteam/master/install-atomicredteam.ps1' -UseBasicParsing)
+    Install-AtomicRedTeam -getAtomics -Force
+  when: not art_check.stat.exists
+
+# ─── Noise generators ────────────────────────────────────────
+- name: Deploy user simulator script
+  win_copy:
+    src: user-simulator.ps1
+    dest: 'C:\Lab\user-simulator.ps1'
+
+- name: Deploy admin look-alike FP script
+  win_copy:
+    src: admin-lookalike.ps1
+    dest: 'C:\Lab\admin-lookalike.ps1'
+
+- name: Deploy inject helper script
+  win_copy:
+    src: run-inject.ps1
+    dest: 'C:\Lab\run-inject.ps1'
+
+# ─── Scheduled task để auto-start user simulator ─────────────
+- name: Schedule user simulator on boot
+  win_scheduled_task:
+    name: LabUserSimulator
+    description: Lab background user activity
+    actions:
+      - path: powershell.exe
+        arguments: '-WindowStyle Hidden -ExecutionPolicy Bypass -File C:\Lab\user-simulator.ps1'
+    triggers:
+      - type: boot
+    username: SYSTEM
+    state: present
+    enabled: yes

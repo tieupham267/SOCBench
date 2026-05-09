@@ -1,0 +1,105 @@
+# Auto-generated schedule
+# Duration: 90min, Ratio TP/FP: 30:70
+
+session_name: "Auto-generated 90min session"
+duration_min: 90
+
+injects:
+
+  - id: INJ-001
+    type: FP
+    delay_min: 5
+    method: admin-lookalike
+    lookalike_type: wmi-query
+    host: win-ep-01
+    technique: T1047-lookalike
+    description: "Benign look-alike of WMI execution"
+    lookalike_pair: INJ-002
+    difficulty: medium
+
+  - id: INJ-002
+    type: TP
+    delay_min: 9
+    method: atomic
+    technique: T1047
+    test_number: 1
+    host: win-ep-01
+    description: "WMI execution (Atomic)"
+    lookalike_pair: INJ-001
+    difficulty: medium
+
+  - id: INJ-003
+    type: FP
+    delay_min: 13
+    method: admin-lookalike
+    lookalike_type: bitsadmin-download
+    host: win-ep-01
+    technique: T1197-lookalike
+    description: "Benign look-alike of BITS jobs abuse"
+    lookalike_pair: INJ-004
+    difficulty: medium
+
+  - id: INJ-004
+    type: TP
+    delay_min: 17
+    method: atomic
+    technique: T1197
+    test_number: 1
+    host: win-ep-01
+    description: "BITS jobs abuse (Atomic)"
+    lookalike_pair: INJ-003
+    difficulty: medium
+
+  - id: INJ-005
+    type: FP
+    delay_min: 21
+    method: admin-lookalike
+    lookalike_type: certutil-decode
+    host: win-ep-01
+    technique: T1140-lookalike
+    description: "Benign look-alike of Deobfuscate via certutil"
+    lookalike_pair: INJ-006
+    difficulty: medium
+
+  - id: INJ-006
+    type: TP
+    delay_min: 25
+    method: atomic
+    technique: T1140
+    test_number: 1
+    host: win-ep-01
+    description: "Deobfuscate via certutil (Atomic)"
+    lookalike_pair: INJ-005
+    difficulty: medium
+
+  - id: INJ-007
+    type: FP
+    delay_min: 29
+    method: admin-lookalike
+    lookalike_type: rundll32-control-panel
+    host: win-ep-01
+    technique: T1218.011-lookalike
+    description: "Benign look-alike of Rundll32 abuse"
+    lookalike_pair: INJ-008
+    difficulty: medium
+
+  - id: INJ-008
+    type: TP
+    delay_min: 33
+    method: atomic
+    technique: T1218.011
+    test_number: 1
+    host: win-ep-01
+    description: "Rundll32 abuse (Atomic)"
+    lookalike_pair: INJ-007
+    difficulty: medium
+
+  - id: INJ-009
+    type: TP
+    delay_min: 37
+    method: atomic
+    technique: T1047
+    test_number: 1
+    host: win-ep-01
+    description: "WMI execution (Atomic)"
+    difficulty: medium

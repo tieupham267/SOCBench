@@ -1,0 +1,29 @@
+# Example tfvars cho shared mode (workshop / demo cohort)
+# 1 lab dùng chung, network 192.168.56.0/24 giống local Vagrant.
+#
+# Usage:
+#   terraform workspace new lab-shared
+#   terraform apply -var-file=examples/shared.tfvars
+
+# ─── Lab parameters ──
+tenancy_mode = "shared"
+lab_id       = "shared"
+
+# ─── XO connection (set qua env hoặc terraform.tfvars) ──
+# xoa_url      = "wss://xo.example.com/api/"
+# xoa_token    = "..."     # Hoặc TF_VAR_xoa_token env
+
+# ─── XCP-ng pool ──
+xcpng_pool = "lab-pool-01"
+
+# ─── Templates ──
+template_ubuntu  = "socbench-ubuntu-2204"
+template_windows = "socbench-windows-10"
+template_kali    = "socbench-kali-rolling"
+
+# ─── Network: reuse network có sẵn nếu muốn (không tạo VLAN mới) ──
+# existing_network_id = "uuid-of-existing-network"
+
+# ─── SSH ──
+ssh_public_key       = "ssh-ed25519 AAAAC3... ops@example.com"
+ssh_private_key_path = "/home/ops/.ssh/socbench_ed25519"

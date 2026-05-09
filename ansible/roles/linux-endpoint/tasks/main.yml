@@ -1,0 +1,70 @@
+---
+# Linux endpoint role
+
+- name: Install auditd + tools
+  apt:
+    name: [auditd, audispd-plugins, curl]
+    state: present
+    update_cache: true
+
+- name: Deploy Florian Roth audit rules
+  get_url:
+    url: https://raw.githubusercontent.com/Neo23x0/auditd/master/audit.rules
+    dest: /etc/audit/rules.d/lab-audit.rules
+    mode: '0640'
+  notify: restart auditd
+
+# ─── Wazuh agent — pin version theo manager ─────────────────
+# wazuh_version được set ở play "Capture Wazuh manager version" (site.yml).
+# Wazuh chặn agent.version > manager.version → bắt buộc match.
+- name: Assert wazuh_version đã được set
+  assert:
+    that: wazuh_version is defined and wazuh_version | length > 0
+    fail_msg: "wazuh_version chưa được capture từ manager. Chạy site.yml từ đầu, không skip play 'Capture Wazuh manager version'."
+
+- name: Add Wazuh GPG key
+  apt_key:
+    url: https://packages.wazuh.com/key/GPG-KEY-WAZUH
+    state: present
+
+- name: Add Wazuh repository
+  apt_repository:
+    repo: "deb https://packages.wazuh.com/4.x/apt/ stable main"
+    state: present
+    filename: wazuh
+
+- name: Remove apt hold (nếu có) trước khi install/downgrade
+  dpkg_selections:
+    name: wazuh-agent
+    selection: install
+  failed_when: false
+
+- name: Install Wazuh agent (pin version manager)
+  apt:
+    name: "wazuh-agent={{ wazuh_version }}-1"
+    state: present
+    update_cache: true
+    allow_downgrade: true
+  environment:
+    WAZUH_MANAGER: "{{ wazuh_manager_ip }}"
+    WAZUH_AGENT_GROUP: "linux-endpoints"
+  notify: restart wazuh agent
+
+- name: Hold wazuh-agent để apt upgrade không phá version pin
+  dpkg_selections:
+    name: wazuh-agent
+    selection: hold
+
+- name: Configure agent với manager IP (idempotent cho install lại)
+  lineinfile:
+    path: /var/ossec/etc/ossec.conf
+    regexp: '<address>.*</address>'
+    line: "      <address>{{ wazuh_manager_ip }}</address>"
+  notify: restart wazuh agent
+
+- name: Enable + start Wazuh agent
+  systemd:
+    name: wazuh-agent
+    state: started
+    enabled: true
+    daemon_reload: true

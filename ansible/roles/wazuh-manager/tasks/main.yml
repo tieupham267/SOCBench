@@ -1,0 +1,81 @@
+---
+# Wazuh All-in-One Manager role
+
+- name: Install dependencies
+  apt:
+    name: [curl, jq, python3-pip]
+    state: present
+    update_cache: yes
+
+- name: Download Wazuh installer
+  get_url:
+    url: https://packages.wazuh.com/4.9/wazuh-install.sh
+    dest: /tmp/wazuh-install.sh
+    mode: '0750'
+    force: no
+
+- name: Run Wazuh all-in-one installer (5-10 phút)
+  command: bash /tmp/wazuh-install.sh -a
+  args:
+    chdir: /home/vagrant
+    creates: /var/ossec/bin/wazuh-control
+
+- name: Check if credentials snapshot already exists
+  stat:
+    path: /root/wazuh-credentials.txt
+  register: wz_credentials_file
+
+- name: Locate wazuh-install-files.tar (installer artifact)
+  find:
+    paths: [/tmp, /home/vagrant, /root]
+    patterns: wazuh-install-files.tar
+  register: wz_install_tar
+  when: not wz_credentials_file.stat.exists
+
+- name: Fail if installer artifact missing
+  fail:
+    msg: |
+      wazuh-install-files.tar không tồn tại ở /tmp, /home/vagrant, /root.
+      Nguyên nhân: installer đã chạy thành công trước đó nhưng tar bị xoá,
+      hoặc cài thủ công ở thư mục khác. Khôi phục bằng cách dùng
+      wazuh-passwords-tool.sh để reset password admin.
+  when:
+    - not wz_credentials_file.stat.exists
+    - wz_install_tar.matched | default(0) == 0
+
+- name: Extract admin password from installer artifacts
+  shell: |
+    set -euo pipefail
+    tar -xOf "{{ wz_install_tar.files[0].path }}" \
+      wazuh-install-files/wazuh-passwords.txt > /root/wazuh-credentials.txt
+    chmod 600 /root/wazuh-credentials.txt
+  args:
+    executable: /bin/bash
+  when:
+    - not wz_credentials_file.stat.exists
+    - wz_install_tar.matched | default(0) > 0
+  changed_when: true
+
+- name: Deploy custom rules cho Atomic lab
+  copy:
+    src: local_rules.xml
+    dest: /var/ossec/etc/rules/local_rules.xml
+    owner: wazuh
+    group: wazuh
+    mode: '0640'
+  notify: restart wazuh-manager
+  tags: [wazuh-rules]
+
+- name: Pre-create agent groups
+  command: /var/ossec/bin/agent_groups -a -g {{ item }} -q
+  loop:
+    - windows-endpoints
+    - linux-endpoints
+  changed_when: false
+  failed_when: false
+
+- name: Ensure manager service running
+  systemd:
+    name: wazuh-manager
+    state: started
+    enabled: yes

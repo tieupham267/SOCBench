@@ -1,0 +1,36 @@
+all:
+  children:
+    wazuh:
+      hosts:
+        wazuh-aio:
+          ansible_host: 192.168.56.10
+          ansible_user: vagrant
+          ansible_ssh_private_key_file: ~/.ssh/socbench/wazuh-aio.key
+          ansible_python_interpreter: /usr/bin/python3
+    windows_endpoints:
+      hosts:
+        win-ep-01:
+          ansible_host: 192.168.56.20
+          ansible_user: vagrant
+          ansible_password: vagrant
+          ansible_connection: winrm
+          ansible_winrm_transport: basic
+          ansible_winrm_server_cert_validation: ignore
+          ansible_port: 5985
+    linux_endpoints:
+      hosts:
+        lin-ep-01:
+          ansible_host: 192.168.56.21
+          ansible_user: vagrant
+          ansible_ssh_private_key_file: ~/.ssh/socbench/lin-ep-01.key
+          ansible_python_interpreter: /usr/bin/python3
+    attackers:
+      hosts:
+        kali-attacker:
+          ansible_host: 192.168.56.30
+          ansible_user: vagrant
+          ansible_connection: local
+          ansible_python_interpreter: /usr/bin/python3
+  vars:
+    wazuh_manager_ip: 192.168.56.10
+    caldera_server_ip: 192.168.56.30

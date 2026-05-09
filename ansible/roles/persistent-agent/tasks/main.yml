@@ -1,0 +1,31 @@
+---
+# Persistent Caldera sandcat agent — giả lập máy bị nhiễm dài hạn.
+# Chạy trên cả Linux và Windows endpoint sau khi Caldera (kali-attacker) đã sẵn sàng.
+# Tách thành role riêng để có thể skip toàn bộ persistence: --skip-tags persistent.
+
+- name: Wait for Caldera /file/download endpoint
+  delegate_to: localhost
+  become: no
+  uri:
+    url: "http://{{ caldera_server_ip }}:8888/file/download"
+    method: POST
+    headers:
+      file: sandcat.go
+      platform: "{{ 'windows' if ansible_os_family == 'Windows' else 'linux' }}"
+    status_code: [200, 401, 500]
+    timeout: 60
+  register: caldera_probe
+  retries: 30
+  delay: 5
+  until: caldera_probe.status in [200, 401, 500]
+  tags: [persistent]
+
+- name: Include Linux sandcat tasks
+  include_tasks: linux.yml
+  when: ansible_os_family != 'Windows'
+  tags: [persistent]
+
+- name: Include Windows sandcat tasks
+  include_tasks: windows.yml
+  when: ansible_os_family == 'Windows'
+  tags: [persistent]

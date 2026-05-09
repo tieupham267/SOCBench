@@ -1,0 +1,197 @@
+# Inject schedule cho training session 002
+# Mục tiêu: luyện phân biệt FP look-alike với TP cho 4 LOLBin technique mới
+# (WMI / BITS / certutil / rundll32) — đều khó hơn session 001 vì binary
+# trùng khớp 100% với TP, decision tree nằm ở cmdline args + path + signature.
+#
+# Mix: 4 TP + 4 FP (paired) + 1 carry-over TP T1003.001 + 2 NOISE = 11 inject
+# Ratio TP:FP = 5:6 (cố ý nghiêng FP để analyst phải verify kỹ hơn)
+
+session_name: "Session 002 - LOLBin Discrimination"
+duration_min: 60
+description: "Tier 1+/Tier 2: phân biệt LOLBin abuse vs admin tooling cho WMI/BITS/certutil/rundll32"
+
+injects:
+
+  # ─── T+04: FP wmi-query (inventory) ─────────────────────
+  - id: INJ-001
+    type: FP
+    delay_min: 4
+    method: admin-lookalike
+    lookalike_type: wmi-query
+    host: win-ep-01
+    technique: T1047-lookalike
+    description: "Asset mgmt chạy wmic để snapshot inventory hệ thống"
+    expected_iocs: ["wmic.exe", "get", "/format:csv"]
+    lookalike_pair: INJ-002
+    difficulty: medium
+    rationale: |
+      wmic chạy với verb GET (read-only query) cho computersystem/os/process.
+      KHÔNG có "process call create" hoặc "/node:" remote target.
+      Output đi vào file CSV trên local disk — không spawn child process.
+      Decision tree: parse cmdline → tìm verb (GET vs CALL CREATE) → tìm /node: argument.
+
+  # ─── T+10: TP T1047 (WMI execution) ─────────────────────
+  - id: INJ-002
+    type: TP
+    delay_min: 10
+    method: atomic
+    technique: T1047
+    test_number: 1
+    host: win-ep-01
+    description: "WMI process call create để spawn process (Atomic)"
+    expected_iocs: ["wmic.exe", "process call create", "WmiPrvSE.exe"]
+    expected_alerts: ["Wazuh rule 100110", "Sysmon EID 1"]
+    lookalike_pair: INJ-001
+    difficulty: medium
+    rationale: |
+      wmic ... process call create là execution primitive — spawn process mới
+      thông qua WMI provider (parent process là WmiPrvSE.exe, không phải explorer).
+      Atomic test thường dùng cmdline này để run notepad/calc làm proof.
+
+  # ─── T+15: NOISE - Defender scan ────────────────────────
+  - id: NS-001
+    type: NOISE
+    delay_min: 15
+    method: admin-lookalike
+    lookalike_type: defender-scan
+    host: win-ep-01
+    description: "Windows Defender quick scan - file enumeration noise"
+    difficulty: easy
+
+  # ─── T+19: FP bitsadmin-download (vendor metadata) ──────
+  - id: INJ-003
+    type: FP
+    delay_min: 19
+    method: admin-lookalike
+    lookalike_type: bitsadmin-download
+    host: win-ep-01
+    technique: T1197-lookalike
+    description: "Admin pull version metadata từ aka.ms qua BITS"
+    expected_iocs: ["bitsadmin.exe", "/transfer", "aka.ms"]
+    lookalike_pair: INJ-004
+    difficulty: hard
+    rationale: |
+      bitsadmin transfer file rất nhỏ (text version) từ Microsoft mirror (aka.ms).
+      Destination path nằm trong folder cache, KHÔNG phải startup/temp executable.
+      Sau download không có process nào execute file đó.
+      Decision tree: kiểm tra (1) target URL domain reputation (2) destination path
+      (3) có process execute file vừa tải không (4) extension file.
+
+  # ─── T+25: TP T1197 (BITS download payload) ─────────────
+  - id: INJ-004
+    type: TP
+    delay_min: 25
+    method: atomic
+    technique: T1197
+    test_number: 1
+    host: win-ep-01
+    description: "BITS download attacker payload (Atomic)"
+    expected_iocs: ["bitsadmin.exe", "/transfer", "/Download", ".exe"]
+    expected_alerts: ["Wazuh rule 100111", "Sysmon EID 3", "EID 11"]
+    lookalike_pair: INJ-003
+    difficulty: hard
+    rationale: |
+      BITS được abuse để download executable từ external host non-Microsoft.
+      File .exe rớt vào temp/atomic folder, có thể trigger execution sau đó.
+      Pattern này được attacker dùng vì BITS chạy với system context, bypass proxy.
+
+  # ─── T+30: FP certutil-decode (CA cert) ─────────────────
+  - id: INJ-005
+    type: FP
+    delay_min: 30
+    method: admin-lookalike
+    lookalike_type: certutil-decode
+    host: win-ep-01
+    technique: T1140-lookalike
+    description: "Admin decode internal CA cert để cập nhật trust store"
+    expected_iocs: ["certutil.exe", "-decode", ".cer"]
+    lookalike_pair: INJ-006
+    difficulty: hard
+    rationale: |
+      Source file chứa BEGIN CERTIFICATE marker, output là .cer.
+      Sau decode KHÔNG có process execute output (vì .cer không executable).
+      Decision tree: (1) extension output file (2) source file có cert marker không
+      (3) có execution event sau decode trong window 30s không.
+
+  # ─── T+36: TP T1140 (deobfuscate payload) ───────────────
+  - id: INJ-006
+    type: TP
+    delay_min: 36
+    method: atomic
+    technique: T1140
+    test_number: 1
+    host: win-ep-01
+    description: "certutil decode encoded payload (Atomic)"
+    expected_iocs: ["certutil.exe", "-decode", ".exe", ".dll"]
+    expected_alerts: ["Wazuh rule 100112", "Sysmon EID 1", "EID 11"]
+    lookalike_pair: INJ-005
+    difficulty: hard
+    rationale: |
+      certutil decode base64 → executable file (.exe/.dll/.bat).
+      Output thường nằm trong temp folder và có thể execute ngay sau đó.
+      Pattern LOLBin classic — bypass AV scanning của file gốc.
+
+  # ─── T+41: FP rundll32-control-panel ────────────────────
+  - id: INJ-007
+    type: FP
+    delay_min: 41
+    method: admin-lookalike
+    lookalike_type: rundll32-control-panel
+    host: win-ep-01
+    technique: T1218.011-lookalike
+    description: "Helper script flush DNS cache qua rundll32 + dnsapi.dll"
+    expected_iocs: ["rundll32.exe", "dnsapi.dll", "DnsFlushResolverCacheW"]
+    lookalike_pair: INJ-008
+    difficulty: hard
+    rationale: |
+      DLL target là dnsapi.dll trong %WINDIR%\System32 (Microsoft signed).
+      Entrypoint là API public documented (DnsFlushResolverCacheW).
+      KHÔNG load DLL từ user-writable path (temp/downloads/appdata).
+      Decision tree: (1) DLL path (2) DLL signature (3) entrypoint có document không.
+
+  # ─── T+47: TP T1218.011 (rundll32 abuse) ────────────────
+  - id: INJ-008
+    type: TP
+    delay_min: 47
+    method: atomic
+    technique: T1218.011
+    test_number: 1
+    host: win-ep-01
+    description: "rundll32 execute DLL từ user-writable path (Atomic)"
+    expected_iocs: ["rundll32.exe", ".dll", "AppData", "Temp"]
+    expected_alerts: ["Wazuh rule 100113", "Sysmon EID 1", "EID 7"]
+    lookalike_pair: INJ-007
+    difficulty: hard
+    rationale: |
+      rundll32 load DLL từ %TEMP% / %APPDATA% — path mà user thường có thể write.
+      DLL không có publisher signature hợp lệ.
+      Đây là LOLBin technique để bypass application whitelisting (rundll32 là MS signed).
+
+  # ─── T+52: NOISE - Linux apt update ─────────────────────
+  - id: NS-002
+    type: NOISE
+    delay_min: 52
+    method: local
+    command: "ssh -o StrictHostKeyChecking=no -i .vagrant/machines/lin-ep-01/virtualbox/private_key vagrant@192.168.56.21 'sudo apt update'"
+    host: lin-ep-01
+    description: "apt update — package metadata refresh (benign)"
+    difficulty: easy
+
+  # ─── T+56: TP T1003.001 (LSASS dump - carry-over) ──────
+  # Carry-over từ session 001 để analyst luyện thêm classic credential dumping
+  # trong context có nhiều nhiễu LOLBin xung quanh
+  - id: INJ-009
+    type: TP
+    delay_min: 56
+    method: atomic
+    technique: T1003.001
+    test_number: 1
+    host: win-ep-01
+    description: "LSASS memory dump via comsvcs.dll (Atomic) - carry-over"
+    expected_iocs: ["rundll32.exe", "comsvcs.dll", "MiniDump", "lsass"]
+    expected_alerts: ["Wazuh rule 100101", "Sysmon EID 10"]
+    difficulty: medium
+    rationale: |
+      Repeat của session 001 INJ-008 — analyst đã thấy pattern này, kiểm tra recall.
+      Đặt cuối session để test xem analyst có còn phát hiện được giữa nhiều noise
+      LOLBin (rundll32 đã xuất hiện 3 lần trước trong session này — INJ-007, INJ-008).

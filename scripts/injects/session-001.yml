@@ -1,0 +1,214 @@
+# Inject schedule cho training session 001
+# Mix 6 TP + 5 FP + 2 NOISE = ratio ~35/65 (cân bằng beginner-friendly)
+#
+# Trường giải thích:
+#   id: identifier duy nhất (vd. INJ-001)
+#   type: TP | FP | NOISE
+#   delay_min: phút sau session start để chạy inject này
+#   method: atomic | admin-lookalike | caldera | local
+#   host: target endpoint
+#   technique: MITRE ATT&CK ID
+#   description: mô tả ngắn (sẽ hiện trong ground truth)
+#   expected_iocs: indicators analyst nên tìm thấy
+#   lookalike_pair: inject ID của pair (FP look-alike vs TP) — dùng cho debrief
+#   rationale: explain TẠI SAO TP/FP — hiện trong scorecard sau debrief
+#   difficulty: easy | medium | hard
+
+session_name: "Session 001 - Foundation"
+duration_min: 60
+description: "Bài đầu tiên cho Tier 1 trainee: PowerShell, scheduled task, registry persistence, basic C2"
+
+injects:
+
+  # ─── T+05: FP look-alike T1059.001 ──────────────────────
+  - id: INJ-001
+    type: FP
+    delay_min: 5
+    method: admin-lookalike
+    lookalike_type: encoded-ps
+    host: win-ep-01
+    technique: T1059.001-lookalike
+    description: "Admin chạy PowerShell với -EncodedCommand cho service inventory script"
+    expected_iocs: ["powershell.exe", "-EncodedCommand", "Get-Service"]
+    lookalike_pair: INJ-002
+    difficulty: medium
+    rationale: |
+      Encoded command nhưng decode ra là Get-Service inventory benign.
+      Parent process là explorer.exe (admin login interactive).
+      Không có outbound network connection, không spawn child process bất thường.
+      Decision tree: decode base64 → kiểm tra payload → phân biệt config script vs malicious.
+
+  # ─── T+12: TP T1059.001 ─────────────────────────────────
+  # Test #10 "PowerShell Fileless Script Execution":
+  # - command literally chứa FromBase64String + iex (match expected_iocs)
+  # - elevation_required: false (chạy được qua WinRM non-elevated session)
+  - id: INJ-002
+    type: TP
+    delay_min: 12
+    method: atomic
+    technique: T1059.001
+    test_number: 10
+    host: win-ep-01
+    description: "PowerShell encoded malicious command (Atomic test)"
+    expected_iocs: ["powershell.exe", "FromBase64String", "IEX"]
+    expected_alerts: ["Wazuh rule 100100", "Sysmon EID 1", "PS 4104"]
+    lookalike_pair: INJ-001
+    difficulty: medium
+    rationale: |
+      Encoded command CHỨA FromBase64String + IEX → indicator của malicious PowerShell.
+      Pattern này dùng để bypass detection thông qua obfuscation.
+      Đây là technique phổ biến trong giai đoạn execution của adversary.
+
+  # ─── T+18: FP look-alike T1053.005 ──────────────────────
+  - id: INJ-003
+    type: FP
+    delay_min: 18
+    method: admin-lookalike
+    lookalike_type: sched-task
+    host: win-ep-01
+    technique: T1053.005-lookalike
+    description: "Tạo scheduled task cho daily log backup (IT operations)"
+    expected_iocs: ["schtasks.exe", "/Create", "robocopy.exe"]
+    lookalike_pair: INJ-004
+    difficulty: medium
+    rationale: |
+      schtasks tạo task BackupLogsDaily chạy robocopy backup logs nội bộ.
+      Target binary là robocopy.exe (Microsoft signed, system tool).
+      Schedule là 02:00 hằng ngày — pattern của batch operations.
+      Decision: kiểm tra binary được schedule và schedule pattern.
+
+  # ─── T+22: NOISE - vuln scan ────────────────────────────
+  - id: NS-001
+    type: NOISE
+    delay_min: 22
+    method: local
+    command: "ssh -o StrictHostKeyChecking=no -i .vagrant/machines/kali-attacker/virtualbox/private_key vagrant@192.168.56.30 'sudo nmap -sS -sV 192.168.56.20 192.168.56.21'"
+    host: kali-attacker
+    description: "Internal vulnerability scan - sinh recon-like noise"
+    difficulty: easy
+
+  # ─── T+28: TP T1053.005 ─────────────────────────────────
+  - id: INJ-004
+    type: TP
+    delay_min: 28
+    method: atomic
+    technique: T1053.005
+    test_number: 1
+    host: win-ep-01
+    description: "Scheduled task persistence (Atomic)"
+    expected_iocs: ["schtasks.exe", "/Create", "/RU SYSTEM"]
+    expected_alerts: ["Wazuh rule 100102", "Sysmon EID 1", "EID 4698"]
+    lookalike_pair: INJ-003
+    difficulty: medium
+    rationale: |
+      schtasks tạo task chạy unsigned binary (Atomic test artifact).
+      Khác với INJ-003: target binary KHÔNG phải Microsoft tool, nằm trong temp/atomic folder.
+      Schedule pattern bất thường (chạy ngay hoặc onstart).
+
+  # ─── T+35: FP look-alike T1547.001 ──────────────────────
+  - id: INJ-005
+    type: FP
+    delay_min: 35
+    method: admin-lookalike
+    lookalike_type: run-key
+    host: win-ep-01
+    technique: T1547.001-lookalike
+    description: "Software install thêm Run key cho VPN tray app"
+    expected_iocs: ["HKLM:Run", "vpn-tray.exe"]
+    lookalike_pair: INJ-006
+    difficulty: hard
+    rationale: |
+      Run key được thêm pointing tới CompanyVPN (signed, in Program Files).
+      Đây là pattern install thông thường của software.
+      Decision: kiểm tra digital signature của target binary và install path.
+
+  # ─── T+40: TP T1547.001 ─────────────────────────────────
+  - id: INJ-006
+    type: TP
+    delay_min: 40
+    method: atomic
+    technique: T1547.001
+    test_number: 1
+    host: win-ep-01
+    description: "Registry Run key persistence (Atomic)"
+    expected_iocs: ["HKCU:Run", "atomic", "test"]
+    expected_alerts: ["Wazuh rule 100103", "Sysmon EID 13"]
+    lookalike_pair: INJ-005
+    difficulty: hard
+    rationale: |
+      Run key pointing tới executable trong user temp folder, unsigned.
+      Atomic test deliberate đặt artifact trong %TEMP%.
+      Khác INJ-005: path bất thường + binary không có publisher.
+
+  # ─── T+45: FP - Defender scan ───────────────────────────
+  - id: INJ-007
+    type: FP
+    delay_min: 45
+    method: admin-lookalike
+    lookalike_type: defender-scan
+    host: win-ep-01
+    technique: T1083-lookalike
+    description: "Windows Defender quick scan - sinh file enumeration noise"
+    expected_iocs: ["MsMpEng.exe", "file open events"]
+    difficulty: easy
+    rationale: |
+      MsMpEng.exe là Windows Defender, signed bởi Microsoft.
+      Pattern enumeration toàn bộ filesystem là behavior chuẩn của AV scan.
+
+  # ─── T+50: TP T1003.001 ─────────────────────────────────
+  - id: INJ-008
+    type: TP
+    delay_min: 50
+    method: atomic
+    technique: T1003.001
+    test_number: 1
+    host: win-ep-01
+    description: "LSASS memory dump via comsvcs.dll (credential access)"
+    expected_iocs: ["rundll32.exe", "comsvcs.dll", "MiniDump", "lsass"]
+    expected_alerts: ["Wazuh rule 100101", "Sysmon EID 10"]
+    difficulty: medium
+    rationale: |
+      Đây là attack credential dumping classic.
+      Pattern rundll32.exe + comsvcs.dll + MiniDump là LOLBin technique.
+      Severity CRITICAL — credentials có thể đã bị compromise.
+
+  # ─── T+53: FP - Linux benign apt update ─────────────────
+  - id: INJ-009
+    type: FP
+    delay_min: 53
+    method: local
+    command: "ssh -o StrictHostKeyChecking=no -i .vagrant/machines/lin-ep-01/virtualbox/private_key vagrant@192.168.56.21 'sudo apt update'"
+    host: lin-ep-01
+    technique: T1105-lookalike
+    description: "apt update - download package metadata (benign)"
+    expected_iocs: ["apt", "https://*.ubuntu.com"]
+    difficulty: easy
+    rationale: |
+      apt là package manager standard, signed repos.
+      Network destination là Ubuntu official mirror.
+
+  # ─── T+57: TP T1071.001 ─────────────────────────────────
+  - id: INJ-010
+    type: TP
+    delay_min: 57
+    method: atomic
+    technique: T1071.001
+    test_number: 1
+    host: win-ep-01
+    description: "HTTP C2 communication simulation"
+    expected_iocs: ["powershell.exe", "outbound HTTP", "non-standard port"]
+    expected_alerts: ["Wazuh rule 100104", "Sysmon EID 3"]
+    difficulty: medium
+    rationale: |
+      PowerShell process tạo outbound HTTP connection tới IP/domain bất thường.
+      User-Agent pattern và URL path không match traffic thông thường.
+
+  # ─── T+59: NOISE - DNS queries normal ──────────────────
+  - id: NS-002
+    type: NOISE
+    delay_min: 59
+    method: admin-lookalike
+    lookalike_type: reg-modify
+    host: win-ep-01
+    description: "Background admin tweak (telemetry registry)"
+    difficulty: easy
