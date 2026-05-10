@@ -243,8 +243,7 @@ Kết thúc thành công bạn sẽ thấy `✓ Bootstrap hoàn tất.`
 ### Bước 4 — Run Ansible playbook (vẫn trong Kali)
 
 ```bash
-cd /vagrant/ansible
-ansible-playbook -i inventory.yml site.yml
+cd /vagrant/ansible && ansible-playbook -i inventory.yml site.yml
 ```
 
 Cái này cấu hình:

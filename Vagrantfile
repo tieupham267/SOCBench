@@ -34,109 +34,6 @@ Vagrant.configure("2") do |config|
     SHELL
   end
 
-  # ─── Windows Endpoint ───────────────────────────────────────
-  config.vm.define "win-ep-01" do |w|
-    w.vm.box = "gusztavvargadr/windows-10"   # đã support VMware
-    w.vm.hostname = "win-ep-01"
-    w.vm.network "private_network", ip: "192.168.56.20"
-    w.vm.communicator = "winrm"
-    w.winrm.username = "vagrant"
-    w.winrm.password = "vagrant"
-
-    w.vm.provider "vmware_desktop" do |v|
-      v.vmx["displayname"] = "win-ep-01"
-      v.vmx["memsize"]     = "4096"
-      v.vmx["numvcpus"]    = "2"
-      v.gui                = false
-    end
-
-    # ─── Provisioner 1: static IP + network profile (chạy MỖI BOOT) ─────
-    # Vagrant rebuild secondary adapter mỗi lần `up`/`reload` trên VMware
-    # Windows guest, nên IP tĩnh không persist được. Phải re-apply mỗi boot
-    # bằng run: "always".
-    w.vm.provision "shell", run: "always", inline: <<-PS, privileged: true
-      # vagrant-vmware-desktop does NOT push static IP into Windows guests
-      # (Linux only). Secondary adapter falls back to APIPA 169.254.x.x and
-      # Ansible cannot reach 192.168.56.20. Set the IP manually here.
-      #
-      # Adapter selection heuristic: the NAT adapter (Ethernet0) has a default
-      # gateway; the private_network adapter does not. Pick the one with no
-      # default gateway. The gusztavvargadr/windows-10 box has exactly 2 NICs
-      # so there is no ambiguity.
-      $TARGET_IP = '192.168.56.20'
-      $PREFIX    = 24
-
-      $privIf = Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
-        Where-Object { $_.Status -eq 'Up' } |
-        ForEach-Object {
-          $hasGw = $null -ne (Get-NetRoute -InterfaceIndex $_.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
-          if (-not $hasGw) { $_ }
-        } | Select-Object -First 1
-
-      if ($privIf) {
-        $alreadyOk = Get-NetIPAddress -InterfaceIndex $privIf.ifIndex -IPAddress $TARGET_IP -ErrorAction SilentlyContinue
-        if ($alreadyOk) {
-          Write-Host "Static IP $TARGET_IP already set on $($privIf.Name) - skip"
-        } else {
-          Write-Host "Setting static IP $TARGET_IP/$PREFIX on $($privIf.Name)"
-          Get-NetIPAddress -InterfaceIndex $privIf.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-          Remove-NetRoute -InterfaceIndex $privIf.ifIndex -Confirm:$false -ErrorAction SilentlyContinue
-          New-NetIPAddress -InterfaceIndex $privIf.ifIndex -IPAddress $TARGET_IP -PrefixLength $PREFIX -ErrorAction Stop | Out-Null
-        }
-      } else {
-        Write-Host "Warning: no private_network adapter found for $TARGET_IP"
-      }
-
-      # Switch any Public network profile to Private. Must run AFTER setting
-      # the static IP - Windows re-evaluates profile when the IP changes and
-      # may reset it to Public. WinRM firewall rule on 5985 needs Private.
-      try {
-        Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object {
-          if ($_.NetworkCategory -eq 'Public') {
-            Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction SilentlyContinue
-          }
-        }
-      } catch {
-        Write-Host "Warning: could not change network profile, continuing..."
-      }
-    PS
-
-    # ─── Provisioner 2: WinRM enable (chạy 1 lần, persist qua reboot) ────
-    w.vm.provision "shell", inline: <<-PS, privileged: true
-      # Box gusztavvargadr/windows-10 usually has WinRM enabled out of the box.
-      # Only run Enable-PSRemoting when WinRM is not actually working - that
-      # cmdlet restarts the WinRM service, which would drop the connection
-      # Vagrant is currently using to drive this provisioner.
-      $needEnable = $false
-      try {
-        $svc = Get-Service -Name WinRM -ErrorAction Stop
-        if ($svc.Status -ne 'Running') { $needEnable = $true }
-      } catch {
-        $needEnable = $true
-      }
-
-      if (-not $needEnable) {
-        try {
-          Test-WSMan -ErrorAction Stop | Out-Null
-        } catch {
-          $needEnable = $true
-        }
-      }
-
-      if ($needEnable) {
-        Write-Host "WinRM not ready -> running Enable-PSRemoting"
-        Enable-PSRemoting -Force -SkipNetworkProfileCheck
-      } else {
-        Write-Host "WinRM already running, skipping Enable-PSRemoting"
-      }
-
-      # The settings below are idempotent and do not restart the service.
-      Set-Item WSMan:\\localhost\\Client\\TrustedHosts -Value "*" -Force
-      Set-Item WSMan:\\localhost\\Service\\Auth\\Basic -Value $true
-    PS
-  end
-
   # ─── Linux Endpoint ─────────────────────────────────────────
   config.vm.define "lin-ep-01" do |l|
     l.vm.box = "bento/ubuntu-22.04"   # cross-provider
@@ -220,6 +117,114 @@ Vagrant.configure("2") do |config|
       done
       ls -la ~/.ssh/socbench/
     SHELL
+  end
+
+  # ─── Windows Endpoint (boot CUỐI để tránh idle-suspend) ─────
+  # gusztavvargadr/windows-10 box auto-suspend khi idle quá lâu. Power scheme
+  # chỉ được tweak khi Ansible chạy lần đầu (disable hibernate/standby), nên
+  # để win-ep-01 boot SAU CÙNG → minimize gap giữa boot xong và lúc Ansible
+  # đụng tới VM, tránh win-ep-01 unreachable trong PLAY RECAP.
+  config.vm.define "win-ep-01" do |w|
+    w.vm.box = "gusztavvargadr/windows-10"   # đã support VMware
+    w.vm.hostname = "win-ep-01"
+    w.vm.network "private_network", ip: "192.168.56.20"
+    w.vm.communicator = "winrm"
+    w.winrm.username = "vagrant"
+    w.winrm.password = "vagrant"
+
+    w.vm.provider "vmware_desktop" do |v|
+      v.vmx["displayname"] = "win-ep-01"
+      v.vmx["memsize"]     = "4096"
+      v.vmx["numvcpus"]    = "2"
+      v.gui                = false
+    end
+
+    # ─── Provisioner 1: static IP only (chạy MỖI BOOT) ──────────────────
+    # Vagrant rebuild secondary adapter mỗi lần `up`/`reload` trên VMware
+    # Windows guest, nên IP tĩnh không persist được. Phải re-apply mỗi boot
+    # bằng run: "always". CHỈ set IP, không đụng tới network profile.
+    w.vm.provision "shell", run: "always", inline: <<-PS, privileged: true
+      # vagrant-vmware-desktop does NOT push static IP into Windows guests
+      # (Linux only). Secondary adapter falls back to APIPA 169.254.x.x and
+      # Ansible cannot reach 192.168.56.20. Set the IP manually here.
+      #
+      # Adapter selection heuristic: the NAT adapter (Ethernet0) has a default
+      # gateway; the private_network adapter does not. Pick the one with no
+      # default gateway. The gusztavvargadr/windows-10 box has exactly 2 NICs
+      # so there is no ambiguity.
+      $TARGET_IP = '192.168.56.20'
+      $PREFIX    = 24
+
+      $privIf = Get-NetAdapter -Physical -ErrorAction SilentlyContinue |
+        Where-Object { $_.Status -eq 'Up' } |
+        ForEach-Object {
+          $hasGw = $null -ne (Get-NetRoute -InterfaceIndex $_.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
+          if (-not $hasGw) { $_ }
+        } | Select-Object -First 1
+
+      if ($privIf) {
+        $alreadyOk = Get-NetIPAddress -InterfaceIndex $privIf.ifIndex -IPAddress $TARGET_IP -ErrorAction SilentlyContinue
+        if ($alreadyOk) {
+          Write-Host "Static IP $TARGET_IP already set on $($privIf.Name) - skip"
+        } else {
+          Write-Host "Setting static IP $TARGET_IP/$PREFIX on $($privIf.Name)"
+          Get-NetIPAddress -InterfaceIndex $privIf.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+          Remove-NetRoute -InterfaceIndex $privIf.ifIndex -Confirm:$false -ErrorAction SilentlyContinue
+          New-NetIPAddress -InterfaceIndex $privIf.ifIndex -IPAddress $TARGET_IP -PrefixLength $PREFIX -ErrorAction Stop | Out-Null
+        }
+      } else {
+        Write-Host "Warning: no private_network adapter found for $TARGET_IP"
+      }
+    PS
+
+    # ─── Provisioner 2: WinRM enable + network profile flip (chạy 1 lần) ─
+    w.vm.provision "shell", inline: <<-PS, privileged: true
+      # Flip Public profiles to Private via REGISTRY (not Set-NetConnectionProfile).
+      # Set-NetConnectionProfile triggers NLA re-evaluation that has been observed
+      # to hang the WinRM-driven provisioner indefinitely. Direct registry write
+      # to Category does not restart NlaSvc and does not drop the WinRM session.
+      # Category values: 0 = Public, 1 = Private, 2 = DomainAuthenticated.
+      $profilesKey = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkList\\Profiles'
+      Get-ChildItem $profilesKey -ErrorAction SilentlyContinue | ForEach-Object {
+        $cur = (Get-ItemProperty -Path $_.PSPath -Name Category -ErrorAction SilentlyContinue).Category
+        if ($cur -ne 1) {
+          Write-Host "Profile $($_.PSChildName): Category $cur -> 1 (Private)"
+          Set-ItemProperty -Path $_.PSPath -Name Category -Value 1
+        }
+      }
+
+      # Box gusztavvargadr/windows-10 usually has WinRM enabled out of the box.
+      # Only run Enable-PSRemoting when WinRM is not actually working - that
+      # cmdlet restarts the WinRM service, which would drop the connection
+      # Vagrant is currently using to drive this provisioner.
+      $needEnable = $false
+      try {
+        $svc = Get-Service -Name WinRM -ErrorAction Stop
+        if ($svc.Status -ne 'Running') { $needEnable = $true }
+      } catch {
+        $needEnable = $true
+      }
+
+      if (-not $needEnable) {
+        try {
+          Test-WSMan -ErrorAction Stop | Out-Null
+        } catch {
+          $needEnable = $true
+        }
+      }
+
+      if ($needEnable) {
+        Write-Host "WinRM not ready -> running Enable-PSRemoting"
+        Enable-PSRemoting -Force -SkipNetworkProfileCheck
+      } else {
+        Write-Host "WinRM already running, skipping Enable-PSRemoting"
+      }
+
+      # The settings below are idempotent and do not restart the service.
+      Set-Item WSMan:\\localhost\\Client\\TrustedHosts -Value "*" -Force
+      Set-Item WSMan:\\localhost\\Service\\Auth\\Basic -Value $true
+    PS
   end
 
 end

@@ -1,6 +1,21 @@
 ---
 # Master playbook — chạy theo thứ tự đúng dependencies
 # Wazuh manager phải up trước → endpoints enroll vào → attacker setup cuối
+#
+# Play #0: Windows power management chạy NGAY ĐẦU TIÊN, trước cả Wazuh
+# manager. gusztavvargadr/windows-10 box auto-suspend khi idle vài phút,
+# mà các play sau (Wazuh + Linux endpoints) chiếm 10-20 phút. Nếu power-fix
+# nằm trong windows-endpoint role (play #4) thì win-ep-01 đã ngủ trước khi
+# Ansible đụng tới → unreachable=1 trong PLAY RECAP. Tách power tasks ra
+# tasks/power.yml và import sớm để fix dứt điểm.
+
+- name: Windows endpoints — power management (chạy đầu tiên, tránh idle-suspend)
+  hosts: windows_endpoints
+  gather_facts: false
+  tasks:
+    - import_role:
+        name: windows-endpoint
+        tasks_from: power
 
 - name: Wazuh All-in-One Manager
   hosts: wazuh

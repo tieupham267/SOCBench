@@ -1,0 +1,23 @@
+---
+# Power management (LAB ONLY) — VM lab phải luôn online cho Ansible/Wazuh.
+# Tách thành file riêng để site.yml import sớm (ngay sau khi win-ep-01 boot xong),
+# tránh idle-suspend trong lúc Wazuh manager + Linux endpoints đang chạy roles
+# khác. gusztavvargadr/windows-10 box mặc định ngủ sau vài phút idle, gây
+# `unreachable=1` trong PLAY RECAP nếu power-fix chạy quá muộn.
+- name: Disable sleep/hibernate timeouts (lab VM phải always-on)
+  win_command: "powercfg /change {{ item }} 0"
+  loop:
+    - standby-timeout-ac
+    - standby-timeout-dc
+    - hibernate-timeout-ac
+    - hibernate-timeout-dc
+    - monitor-timeout-ac
+    - monitor-timeout-dc
+  changed_when: false
+  tags: [power]
+
+- name: Disable hibernation entirely
+  win_command: powercfg -h off
+  changed_when: false
+  failed_when: false
+  tags: [power]

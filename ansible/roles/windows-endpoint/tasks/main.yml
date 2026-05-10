@@ -1,26 +1,10 @@
 ---
 # Windows endpoint role
 # Cài: Sysmon (sysmon-modular config) + Wazuh agent + Atomic Red Team + noise scripts
-
-# ─── Power management (LAB ONLY) ─────────────────────────────
-# VM lab phải luôn online cho Ansible/Wazuh; tắt mọi cơ chế ngủ.
-- name: Disable sleep/hibernate timeouts (lab VM phải always-on)
-  win_command: "powercfg /change {{ item }} 0"
-  loop:
-    - standby-timeout-ac
-    - standby-timeout-dc
-    - hibernate-timeout-ac
-    - hibernate-timeout-dc
-    - monitor-timeout-ac
-    - monitor-timeout-dc
-  changed_when: false
-  tags: [power]
-
-- name: Disable hibernation entirely
-  win_command: powercfg -h off
-  changed_when: false
-  failed_when: false
-  tags: [power]
+#
+# LƯU Ý: power management đã tách sang tasks/power.yml và được site.yml import
+# ở play đầu tiên — KHÔNG include lại ở đây để khỏi chạy 2 lần. Nếu chạy role
+# standalone (không qua site.yml), nhớ chạy thêm: ansible-playbook -t power ...
 
 - name: Tạo thư mục lab
   win_file:
