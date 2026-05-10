@@ -1,6 +1,30 @@
 ---
 # Wazuh All-in-One Manager role
 
+# Bento ubuntu-22.04 box ship với subiquity layout: VG ubuntu-vg = 62G nhưng
+# LV ubuntu-lv chỉ chiếm 50% (~31G), để 31G VFree không cấp phát. Wazuh AIO
+# (manager + indexer + dashboard + VD feeds) vượt 31G trong vài giờ vận hành
+# → indexer hit flood-stage watermark, set indices read_only_allow_delete,
+# filebeat ngừng push → dashboard "đứng log". Extend LV về 100%FREE ngay đầu
+# role để fix dứt điểm cho rebuild và mọi VM bento ubuntu mới.
+- name: Detect VFree on ubuntu-vg (LVM bento layout)
+  command: vgs --noheadings --nosuffix --units b -o vg_free ubuntu-vg
+  register: ubuntu_vg_free
+  changed_when: false
+  failed_when: false
+  check_mode: no
+
+- name: Extend ubuntu-lv to 100% VG + online resize ext4
+  shell: |
+    set -e
+    lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
+    resize2fs /dev/ubuntu-vg/ubuntu-lv
+  when:
+    - ubuntu_vg_free.rc == 0
+    - (ubuntu_vg_free.stdout | trim | int) > 1073741824   # >1 GiB worth extending
+  register: ubuntu_lv_extend
+  changed_when: ubuntu_lv_extend.rc == 0
+
 - name: Install dependencies
   apt:
     name: [curl, jq, python3-pip]
