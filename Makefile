@@ -4,6 +4,7 @@
 SHELL := /bin/bash
 SESSION_ID ?= 001
 ANSWERS ?=
+SCALE ?= 1.0
 WAZUH_IP := 192.168.56.10
 
 # XCP-ng team deployment vars
@@ -22,6 +23,7 @@ help:
 	@echo "  make verify             - Health check tất cả services"
 	@echo "  make snapshot           - Snapshot tất cả VM (clean baseline)"
 	@echo "  make session ID=042     - Chạy training session với schedule session-042.yml"
+	@echo "  make session ID=001 SCALE=0.25  - Nén session 60min → 15min cho QA test"
 	@echo "  make score ID=042 ANSWERS=path.csv - Chấm bài analyst"
 	@echo "  make reset              - Revert tất cả VM về clean-baseline"
 	@echo "  make sync-rules         - Push custom Wazuh rules + restart"
@@ -70,12 +72,13 @@ reset:
 	vagrant snapshot restore kali-attacker clean-baseline --no-provision
 
 session:
-	@echo "==> Running training session $(SESSION_ID)..."
+	@echo "==> Running training session $(SESSION_ID) (scale=$(SCALE))..."
 	python3 scripts/run-session.py \
 		--schedule scripts/injects/session-$(SESSION_ID).yml \
 		--session-id $(SESSION_ID) \
 		--ground-truth-out ground-truth/session-$(SESSION_ID)-truth.json \
-		--alerts-out reports/session-$(SESSION_ID)-alerts.json
+		--alerts-out reports/session-$(SESSION_ID)-alerts.json \
+		--scale $(SCALE)
 	@echo ""
 	@echo "✓ Session $(SESSION_ID) complete."
 	@echo "  Ground truth: ground-truth/session-$(SESSION_ID)-truth.json"

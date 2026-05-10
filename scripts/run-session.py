@@ -47,6 +47,11 @@ DEFAULTS = {
     "caldera_api_key": "ADMIN123",  # default insecure mode
     "winrm_user": "vagrant",
     "winrm_password": "vagrant",
+    "wazuh_ssh_user": "vagrant",
+    # Vagrant private key copied to kali by Vagrantfile provisioner
+    # (roles/kali-attacker provisioner #3). Override qua --config nếu chạy
+    # script ngoài kali-attacker hoặc dùng key khác.
+    "wazuh_ssh_key": "/home/vagrant/.ssh/socbench/wazuh-aio.key",
 }
 
 
@@ -149,8 +154,11 @@ def export_wazuh_alerts(manager_ip, time_start, time_end, output_path,
     )
 
     key_arg = f"-i {ssh_key}" if ssh_key else ""
+    # BatchMode=yes: fail ngay nếu auth không pass thay vì hỏi password (gây
+    # hang đến timeout). ConnectTimeout=10: fail nhanh nếu network/host down.
     cmd = (
-        f'ssh -o StrictHostKeyChecking=no {key_arg} '
+        f'ssh -o BatchMode=yes -o StrictHostKeyChecking=no '
+        f'-o ConnectTimeout=10 {key_arg} '
         f'{ssh_user}@{manager_ip} '
         f'"sudo cat /var/ossec/logs/alerts/alerts.json | jq -c \'{jq_filter}\'"'
     )
@@ -192,12 +200,17 @@ def run_session(schedule_path, session_id, ground_truth_out, alerts_out, config)
     )
 
     # Session bookmarks
+    scale = config.get("time_scale", 1.0)
     session_start = datetime.now(timezone.utc)
     log.info(f"=== Session {session_id} started at {session_start.isoformat()} ===")
+    if scale != 1.0:
+        max_orig = max((i.get("delay_min", 0) for i in injects), default=0)
+        log.info(f"Time scale: {scale}x → max delay {max_orig} min → {max_orig * scale:.1f} min (+60s buffer)")
 
     ground_truth = {
         "session_id": session_id,
         "schedule_file": str(schedule_path),
+        "time_scale": scale,
         "timestamp_start": session_start.isoformat(),
         "events": []
     }
@@ -206,10 +219,11 @@ def run_session(schedule_path, session_id, ground_truth_out, alerts_out, config)
     injects = sorted(injects, key=lambda x: x.get("delay_min", 0))
 
     for inject in injects:
-        target_time = session_start.timestamp() + (inject["delay_min"] * 60)
+        scaled_delay = inject["delay_min"] * scale
+        target_time = session_start.timestamp() + (scaled_delay * 60)
         wait_sec = target_time - time.time()
         if wait_sec > 0:
-            log.info(f"Sleeping {wait_sec:.0f}s until T+{inject['delay_min']}min for {inject['id']}")
+            log.info(f"Sleeping {wait_sec:.0f}s until T+{scaled_delay:.2f}min (orig T+{inject['delay_min']}min) for {inject['id']}")
             time.sleep(wait_sec)
 
         log.info(f">>> Executing {inject['id']} ({inject['type']}) — {inject.get('description','')}")
@@ -278,7 +292,9 @@ def run_session(schedule_path, session_id, ground_truth_out, alerts_out, config)
         config["wazuh_manager_ip"],
         session_start.isoformat(),
         session_end.isoformat(),
-        alerts_out
+        alerts_out,
+        ssh_user=config["wazuh_ssh_user"],
+        ssh_key=config["wazuh_ssh_key"],
     )
 
     # Summary
@@ -303,12 +319,20 @@ def main():
     parser.add_argument("--ground-truth-out", required=True)
     parser.add_argument("--alerts-out", required=True)
     parser.add_argument("--config", help="Optional config JSON override")
+    parser.add_argument("--scale", type=float, default=1.0,
+                        help="Scale tất cả delay_min theo factor (default 1.0). "
+                             "Vd: 0.25 nén 60min schedule → 15min cho QA smoke "
+                             "test. Buffer 60s cuối session KHÔNG scale.")
     args = parser.parse_args()
+
+    if args.scale <= 0:
+        parser.error("--scale phải > 0")
 
     config = DEFAULTS.copy()
     if args.config and Path(args.config).exists():
         with open(args.config) as f:
             config.update(json.load(f))
+    config["time_scale"] = args.scale
 
     try:
         run_session(args.schedule, args.session_id,
